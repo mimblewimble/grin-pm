@@ -62,18 +62,26 @@ declare -A missing_zec_txs
 declare -A found_zec_txs
 
 for acc in "${zec_addrs[@]}"; do
-	# TODO: Try to get more paginated results if the returned results exceed the limit
-	data=$(curl -s "https://api.zcha.in/v2/mainnet/accounts/$acc/recv?limit=20&offset=0")
-	# get all txs from the api and prepare regural expressions for each transaction
-	# that we can use to search whether the transaction is tracked in the income log
-	csv_regexps=$(echo $data | jq -r --arg ADDR "$acc" '.[] | (.timestamp | todateiso8601 | match("^[0-9]{4}-[0-9]{2}-[0-9]{2}").string | gsub("-"; "")) + ",.*,\(.value),.*,\($ADDR),\(.hash)"')
-	for regx in ${csv_regexps[@]}; do
-		ztx=${regx##*,}
-		if ! grep -q -e "$regx" income_log.csv; then
-			missing_zec_txs[$ztx]=$ztx
-		else
-			found_zec_txs[$ztx]=$ztx
+	page=1
+	while : ; do
+		# ZecBlock API: transaction history of the address, 100 per page.
+		# Amounts are in zatoshis (1 ZEC = 100000000 zatoshis).
+		data=$(curl -s "https://api.zecblock.com/v1/addresses/$acc?limit=100&page=$page")
+		# get all received txs from the api and prepare regural expressions for each transaction
+		# that we can use to search whether the transaction is tracked in the income log
+		csv_regexps=$(echo $data | jq -r --arg ADDR "$acc" '.data.transactions[] | select(.outputValue > 0) | (.blockTime | tonumber | todateiso8601 | match("^[0-9]{4}-[0-9]{2}-[0-9]{2}").string | gsub("-"; "")) + ",.*,\(.outputValue / 100000000),.*,\($ADDR),\(.txid)"')
+		for regx in ${csv_regexps[@]}; do
+			ztx=${regx##*,}
+			if ! grep -q -e "$regx" income_log.csv; then
+				missing_zec_txs[$ztx]=$ztx
+			else
+				found_zec_txs[$ztx]=$ztx
+			fi
+		done
+		if [[ "$(echo $data | jq -r '.data.pagination.hasNext')" != "true" ]]; then
+			break
 		fi
+		page=$((page + 1))
 	done
 done
 
